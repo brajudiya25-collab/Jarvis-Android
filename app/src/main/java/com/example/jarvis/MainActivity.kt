@@ -91,12 +91,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        LaunchedEffect(conversation.size) {
-            if (conversation.isNotEmpty()) {
-                conversationListState.animateScrollToItem(conversation.lastIndex)
-            }
-        }
-
         setContent {
             MaterialTheme {
                 JarvisScreen(
@@ -185,6 +179,12 @@ private fun JarvisScreen(
             keyboard?.hide()
             handleCommand(command, conversation, onSpeak, onPerformAction, speechLanguage)
             input = ""
+        }
+    }
+
+    LaunchedEffect(conversation.size) {
+        if (conversation.isNotEmpty()) {
+            conversationListState.animateScrollToItem(conversation.lastIndex)
         }
     }
 
