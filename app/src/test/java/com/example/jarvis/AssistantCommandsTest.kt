@@ -6,6 +6,14 @@ import org.junit.Test
 
 class AssistantCommandsTest {
     @Test
+    fun wakeAndCompletionRepliesUseConfiguredNameAndLanguage() {
+        assertEquals("Hello, Alex. I'm listening.", wakeGreeting("Alex", "en-IN"))
+        assertEquals("Haan, Amit. Main sun raha hoon.", wakeGreeting("Amit", "hi-IN"))
+        assertEquals("Done, Alex. The time is 9:00 AM.", commandCompletion("The time is 9:00 AM.", "Alex", "en-IN"))
+        assertEquals("Ho gaya, Amit. Alarm set.", commandCompletion("Alarm set.", "Amit", "hi-IN"))
+    }
+
+    @Test
     fun timerCommandIsNotMistakenForTimeQuery() {
         assertEquals(
             AssistantAction.SetTimer(300),

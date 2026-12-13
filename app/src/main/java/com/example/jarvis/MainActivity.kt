@@ -2,8 +2,12 @@ package com.example.jarvis
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -50,7 +54,9 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -94,6 +101,51 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 JarvisScreen(
+                    initialHandsFree = getSharedPreferences(
+                        JarvisListeningService.PREFERENCES,
+                        MODE_PRIVATE,
+                    ).getBoolean(JarvisListeningService.PREF_ENABLED, false),
+                    initialAssistantName = getSharedPreferences(
+                        JarvisListeningService.PREFERENCES,
+                        MODE_PRIVATE,
+                    ).getString(JarvisListeningService.PREF_NAME, "Boss") ?: "Boss",
+                    initialSpeechLanguage = getSharedPreferences(
+                        JarvisListeningService.PREFERENCES,
+                        MODE_PRIVATE,
+                    ).getString(JarvisListeningService.PREF_LANGUAGE, "en-IN") ?: "en-IN",
+                    onHandsFreeToggle = { enabled, language ->
+                        if (!enabled) {
+                            stopService(Intent(this, JarvisListeningService::class.java))
+                            getSharedPreferences(JarvisListeningService.PREFERENCES, MODE_PRIVATE)
+                                .edit()
+                                .putBoolean(JarvisListeningService.PREF_ENABLED, false)
+                                .apply()
+                            true
+                        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                            !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+                        ) {
+                            Toast.makeText(
+                                this,
+                                "Hands-free needs Android 12+ with on-device speech recognition.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            false
+                        } else {
+                            try {
+                                val serviceIntent = Intent(this, JarvisListeningService::class.java)
+                                    .setAction(JarvisListeningService.ACTION_START)
+                                    .putExtra(JarvisListeningService.EXTRA_LANGUAGE, language)
+                                startForegroundService(serviceIntent)
+                                true
+                            } catch (_: SecurityException) {
+                                Toast.makeText(this, "Microphone permission is required.", Toast.LENGTH_SHORT).show()
+                                false
+                            } catch (_: IllegalStateException) {
+                                Toast.makeText(this, "Open Jarvis to start hands-free listening.", Toast.LENGTH_SHORT).show()
+                                false
+                            }
+                        }
+                    },
                     onSpeak = { message, language ->
                         speechEngine?.let { engine ->
                             val status = engine.setLanguage(Locale.forLanguageTag(language))
@@ -124,20 +176,59 @@ private data class ConversationLine(val message: String, val fromJarvis: Boolean
 
 @Composable
 private fun JarvisScreen(
+    initialHandsFree: Boolean,
+    initialAssistantName: String,
+    initialSpeechLanguage: String,
+    onHandsFreeToggle: (Boolean, String) -> Boolean,
     onSpeak: (String, String) -> Unit,
     onPerformAction: (AssistantAction) -> String,
     onToast: (String) -> Unit,
 ) {
     var input by remember { mutableStateOf("") }
     var listening by remember { mutableStateOf(false) }
-    var speechLanguage by remember { mutableStateOf("en-IN") }
+    var handsFree by remember { mutableStateOf(initialHandsFree) }
+    var assistantName by remember { mutableStateOf(initialAssistantName) }
+    var showNameDialog by remember { mutableStateOf(false) }
+    var speechLanguage by remember { mutableStateOf(initialSpeechLanguage) }
     val conversation = remember {
         mutableStateListOf(
-            ConversationLine("Systems online. How can I help you?", true),
+            ConversationLine(wakeGreeting(initialAssistantName, initialSpeechLanguage), true),
         )
     }
     val keyboard = LocalSoftwareKeyboardController.current
+    val context = LocalContext.current
     val conversationListState = rememberLazyListState()
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { permissions ->
+        val microphoneGranted = permissions[Manifest.permission.RECORD_AUDIO] == true
+        val notificationsGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            permissions[Manifest.permission.POST_NOTIFICATIONS] == true
+        if (microphoneGranted && notificationsGranted) {
+            handsFree = onHandsFreeToggle(true, speechLanguage)
+        } else {
+            onToast("Allow microphone and notifications to use hands-free mode.")
+        }
+    }
+
+    fun toggleHandsFree() {
+        if (handsFree) {
+            handsFree = onHandsFreeToggle(false, speechLanguage)
+            return
+        }
+        val permissions = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (permissions.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
+            handsFree = onHandsFreeToggle(true, speechLanguage)
+        } else {
+            permissionLauncher.launch(permissions.toTypedArray())
+        }
+    }
+
     val speechLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -153,6 +244,7 @@ private fun JarvisScreen(
                 onSpeak,
                 onPerformAction,
                 speechLanguage,
+                assistantName,
             )
             input = ""
         }
@@ -177,7 +269,7 @@ private fun JarvisScreen(
         val command = input.trim()
         if (command.isNotEmpty()) {
             keyboard?.hide()
-            handleCommand(command, conversation, onSpeak, onPerformAction, speechLanguage)
+            handleCommand(command, conversation, onSpeak, onPerformAction, speechLanguage, assistantName)
             input = ""
         }
     }
@@ -202,15 +294,42 @@ private fun JarvisScreen(
         Spacer(Modifier.height(18.dp))
         Header(
             speechLanguage = speechLanguage,
+            handsFree = handsFree,
+            assistantName = assistantName,
             onToggleLanguage = {
                 speechLanguage = if (speechLanguage == "en-IN") "hi-IN" else "en-IN"
+                context.getSharedPreferences(JarvisListeningService.PREFERENCES, android.content.Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(JarvisListeningService.PREF_LANGUAGE, speechLanguage)
+                    .apply()
+                if (handsFree) onHandsFreeToggle(true, speechLanguage)
             },
+            onToggleHandsFree = ::toggleHandsFree,
+            onEditName = { showNameDialog = true },
         )
+        if (showNameDialog) {
+            NameDialog(
+                currentName = assistantName,
+                onDismiss = { showNameDialog = false },
+                onSave = { name ->
+                    assistantName = name
+                    context.getSharedPreferences(
+                        JarvisListeningService.PREFERENCES,
+                        android.content.Context.MODE_PRIVATE,
+                    ).edit().putString(JarvisListeningService.PREF_NAME, name).apply()
+                    showNameDialog = false
+                },
+            )
+        }
         Spacer(Modifier.height(14.dp))
         OrbitalCore(listening = listening)
         Text(
-            text = if (listening) "I'M LISTENING" else "READY WHEN YOU ARE",
-            color = if (listening) Cyan else Muted,
+            text = when {
+                listening -> "I'M LISTENING"
+                handsFree -> "SAY “JARVIS” TO START"
+                else -> "READY WHEN YOU ARE"
+            },
+            color = if (listening || handsFree) Cyan else Muted,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 2.4.sp,
@@ -238,7 +357,7 @@ private fun JarvisScreen(
                 input = "directions to "
             }
             QuickAction("Weather", Icons.Default.WbSunny, Modifier.weight(1f)) {
-                handleCommand("weather", conversation, onSpeak, onPerformAction, speechLanguage)
+                handleCommand("weather", conversation, onSpeak, onPerformAction, speechLanguage, assistantName)
             }
         }
 
@@ -273,7 +392,14 @@ private fun JarvisScreen(
 }
 
 @Composable
-private fun Header(speechLanguage: String, onToggleLanguage: () -> Unit) {
+private fun Header(
+    speechLanguage: String,
+    handsFree: Boolean,
+    assistantName: String,
+    onToggleLanguage: () -> Unit,
+    onToggleHandsFree: () -> Unit,
+    onEditName: () -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -296,31 +422,90 @@ private fun Header(speechLanguage: String, onToggleLanguage: () -> Unit) {
                 Text("PERSONAL ASSISTANT", color = Muted, fontSize = 8.sp, letterSpacing = 1.4.sp)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(
-                text = if (speechLanguage == "hi-IN") "HI" else "EN",
-                color = Cyan,
-                fontSize = 9.sp,
-                letterSpacing = 1.sp,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.06f))
-                    .clickable(onClick = onToggleLanguage)
-                    .padding(horizontal = 9.dp, vertical = 7.dp),
-            )
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = if (speechLanguage == "hi-IN") "HI" else "EN",
+                    color = Cyan,
+                    fontSize = 9.sp,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .clickable(onClick = onToggleLanguage)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+                Text(
+                    text = assistantName,
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .clickable(onClick = onEditName)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.04f))
-                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                    .background(if (handsFree) Cyan.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.04f))
+                    .clickable(onClick = onToggleHandsFree)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(Cyan))
-                Spacer(Modifier.width(6.dp))
-                Text("LOCAL", color = Cyan, fontSize = 9.sp, letterSpacing = 1.sp)
+                Box(
+                    Modifier.size(6.dp).clip(CircleShape).background(if (handsFree) Cyan else Muted),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(if (handsFree) "HANDS-FREE ON" else "HANDS-FREE", color = if (handsFree) Cyan else Muted, fontSize = 8.sp)
             }
         }
     }
+}
+
+@Composable
+private fun NameDialog(
+    currentName: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var name by remember(currentName) { mutableStateOf(currentName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("What should Jarvis call you?") },
+        text = {
+            BasicTextField(
+                value = name,
+                onValueChange = { name = it.take(24) },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 16.sp),
+                decorationBox = { innerTextField ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(Panel, RoundedCornerShape(10.dp))
+                            .padding(14.dp),
+                    ) {
+                        if (name.isBlank()) Text("Your name", color = Muted)
+                        innerTextField()
+                    }
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(name.trim().ifBlank { "Boss" }) }) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        containerColor = Panel,
+    )
 }
 
 @Composable
@@ -504,6 +689,7 @@ private fun handleCommand(
     onSpeak: (String, String) -> Unit,
     onPerformAction: (AssistantAction) -> String,
     speechLanguage: String,
+    assistantName: String,
 ) {
     val command = rawCommand.trim()
     if (command.isEmpty()) return
@@ -512,13 +698,17 @@ private fun handleCommand(
     val parsed = parseAssistantCommand(command)
     val answer = parsed.action?.let(onPerformAction) ?: parsed.reply.orEmpty()
     if (answer.isNotBlank()) {
-        val localizedAnswer = localizeAssistantReply(answer, speechLanguage)
+        val localizedAnswer = commandCompletion(
+            localizeAssistantReply(answer, speechLanguage),
+            assistantName,
+            speechLanguage,
+        )
         conversation.add(ConversationLine(localizedAnswer, true))
         onSpeak(localizedAnswer, speechLanguage)
     }
 }
 
-private fun localizeAssistantReply(answer: String, speechLanguage: String): String {
+internal fun localizeAssistantReply(answer: String, speechLanguage: String): String {
     if (speechLanguage != "hi-IN") return answer
     return when {
         answer.startsWith("The time is ") ->

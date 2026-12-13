@@ -35,6 +35,14 @@ internal data class ParsedCommand(
     val action: AssistantAction? = null,
 )
 
+internal fun wakeGreeting(name: String, languageTag: String): String =
+    if (languageTag == "hi-IN") "Haan, $name. Main sun raha hoon."
+    else "Hello, $name. I'm listening."
+
+internal fun commandCompletion(reply: String, name: String, languageTag: String): String =
+    if (languageTag == "hi-IN") "Ho gaya, $name. $reply"
+    else "Done, $name. $reply"
+
 internal fun parseAssistantCommand(rawCommand: String): ParsedCommand {
     val command = rawCommand.trim()
     val normalized = normalizeDigits(command.lowercase(Locale.ROOT))
